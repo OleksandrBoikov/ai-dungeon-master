@@ -1,0 +1,280 @@
+"""
+Тонкая обёртка над провайдером. Всё, что знает остальной код о модели.
+
+Два смысла у этого файла. Первый — провайдер меняется в одном месте.
+Второй важнее: есть FakeLLM, и благодаря ему весь слой вокруг модели
+тестируется без сети, без ключа и без денег. Тесты, которые ходят
+в интернет, перестают запускаться примерно через неделю.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Protocol, TypeVar
+
+from pydantic import BaseModel, ValidationError
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+for _n in ("google_genai.models", "google.genai.models"):
+    logging.getLogger(_n).setLevel(logging.ERROR)
+
+T = TypeVar("T", bound=BaseModel)
+
+# Провайдер иногда отвечает 503 «высокий спрос». Это не ошибка кода
+# и не повод рушить партию: подождать и повторить. Три попытки с ростом
+# паузы покрывают почти все такие всплески.
+RETRY_ON = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "INTERNAL")
+RETRIES = 3
+
+
+def _with_retries(call, what: str):
+    delay = 1.0
+    for attempt in range(RETRIES):
+        try:
+            return call()
+        except Exception as exc:
+            text = str(exc)
+            last = attempt == RETRIES - 1
+            if last or not any(code in text for code in RETRY_ON):
+                raise
+            logging.getLogger("aidm").warning(
+                "%s: provider busy, retrying in %.0fs", what, delay)
+            time.sleep(delay)
+            delay *= 2
+    raise RuntimeError("unreachable")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    gemini_api_key: str = ""
+
+    # Где разбирать фразу игрока. "ollama" — локально, бесплатно и без
+    # сетевой задержки; "gemini" — как было.
+    propose_backend: str = "gemini"
+    ollama_model: str = "qwen3:8b"
+    ollama_host: str = "http://localhost:11434"
+    # Разные задачи — разные модели. propose это перевод фразы в один из
+    # четырнадцати глаголов, с ним справится и самая быстрая; narrate пишет
+    # прозу, и вот тут экономить нельзя.
+    dm_model_propose: str = "gemini-3.6-flash-lite"
+    dm_model_narrate: str = "gemini-3.6-flash"
+
+
+@dataclass
+class Timing:
+    """Сколько заняли вызовы на этом ходу. Без этого оптимизировать нечего:
+    сеть, обработка промпта и генерация — три разные беды с разной починкой."""
+
+    calls: list[tuple[str, float, int]] = field(default_factory=list)
+
+    def add(self, what: str, seconds: float, prompt_chars: int) -> None:
+        self.calls.append((what, seconds, prompt_chars))
+
+    @property
+    def total(self) -> float:
+        return sum(c[1] for c in self.calls)
+
+    def __str__(self) -> str:
+        parts = [f"{w} {sec:.1f}s/{chars // 1000}k" for w, sec, chars in self.calls]
+        return " + ".join(parts) + f" = {self.total:.1f}s"
+
+
+class LLM(Protocol):
+    timing: Timing
+
+    def structured(self, prompt: str, schema: type[T]) -> T | None: ...
+    def text(self, prompt: str) -> str: ...
+    def stream(self, prompt: str) -> Iterator[str]: ...
+
+
+class GeminiLLM:
+    def __init__(self, settings: Settings | None = None):
+        from google import genai
+
+        self.s = settings or Settings()
+        if not self.s.gemini_api_key:
+            raise RuntimeError("no GEMINI_API_KEY in .env")
+        self.client = genai.Client(api_key=self.s.gemini_api_key)
+        self.timing = Timing()
+
+    def structured(self, prompt: str, schema: type[T]) -> T | None:
+        """Возвращает None, если модель выдала невалидное.
+
+        None здесь — не исключение, а ожидаемый исход: вызывающий код
+        решит, повторить или откатиться на безопасное действие.
+        """
+        started = time.monotonic()
+        resp = _with_retries(lambda: self.client.models.generate_content(
+            model=self.s.dm_model_propose,
+            contents=prompt,
+            config={"response_mime_type": "application/json",
+                    "response_schema": schema},
+        ), "propose")
+        self.timing.add("propose", time.monotonic() - started, len(prompt))
+        parsed = getattr(resp, "parsed", None)
+        if isinstance(parsed, schema):
+            return parsed
+        try:
+            return schema.model_validate_json(resp.text or "")
+        except (ValidationError, json.JSONDecodeError, TypeError):
+            return None
+
+    def text(self, prompt: str) -> str:
+        started = time.monotonic()
+        resp = _with_retries(lambda: self.client.models.generate_content(
+            model=self.s.dm_model_narrate, contents=prompt), "narrate")
+        self.timing.add("narrate", time.monotonic() - started, len(prompt))
+        return (resp.text or "").strip()
+
+    def stream(self, prompt: str) -> Iterator[str]:
+        """Проза кусками, по мере генерации.
+
+        Общее время то же, но игрок начинает читать через полсекунды
+        вместо четырёх. Для текстовой игры это самая дешёвая оптимизация
+        из всех: воспринимаемая задержка падает в разы, не меняя ничего
+        по сути.
+        """
+        started = time.monotonic()
+        first = True
+        stream = _with_retries(
+            lambda: self.client.models.generate_content_stream(
+                model=self.s.dm_model_narrate, contents=prompt), "narrate")
+        for chunk in stream:
+            if first:
+                self.timing.add("narrate(first chunk)",
+                                time.monotonic() - started, len(prompt))
+                first = False
+            if chunk.text:
+                yield chunk.text
+
+
+class OllamaLLM:
+    """Локальная модель для propose.
+
+    Зачем она здесь: ход стоит двух запросов, а лимит бесплатного тарифа
+    считается в запросах в сутки. Убрав один из двух, получаешь вдвое
+    больше ходов, не заплатив ничего — и попутно теряешь сетевую задержку
+    в том вызове, где она была лишней.
+
+    Задача пропоузу под стать: классификация фразы в один из четырнадцати
+    глаголов на промпте в полкилобайта. Прозу локальной моделью писать
+    не надо — narrate остаётся на облачной.
+    """
+
+    def __init__(self, settings: Settings | None = None):
+        import httpx
+
+        self.s = settings or Settings()
+        self.model = self.s.ollama_model
+        self.client = httpx.Client(base_url=self.s.ollama_host, timeout=120)
+        self.timing = Timing()
+
+    def _chat(self, prompt: str, fmt: dict | None = None) -> str:
+        body: dict = {"model": self.model, "stream": False,
+                      "messages": [{"role": "user", "content": prompt}]}
+        if fmt is not None:
+            body["format"] = fmt
+        try:
+            resp = self.client.post("/api/chat", json=body)
+            resp.raise_for_status()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Ollama is not answering at {self.s.ollama_host}. "
+                f"Is it running, and is the model {self.model} present? "
+                f"Check with: ollama list. ({exc})") from exc
+        return resp.json()["message"]["content"]
+
+    def structured(self, prompt: str, schema: type[T]) -> T | None:
+        started = time.monotonic()
+        # Ollama принимает JSON Schema в поле format — тот самый документ,
+        # который Pydantic умеет отдавать сам.
+        raw = self._chat(prompt, fmt=schema.model_json_schema())
+        self.timing.add("propose(local)", time.monotonic() - started, len(prompt))
+        try:
+            return schema.model_validate_json(raw)
+        except (ValidationError, json.JSONDecodeError, TypeError):
+            return None
+
+    def text(self, prompt: str) -> str:
+        started = time.monotonic()
+        out = self._chat(prompt)
+        self.timing.add("narrate(local)", time.monotonic() - started, len(prompt))
+        return out.strip()
+
+    def stream(self, prompt: str) -> Iterator[str]:
+        yield self.text(prompt)
+
+
+class SplitLLM:
+    """Два разных бэкенда на два разных вызова.
+
+    Это не оптимизация ради копеек, а следствие того, что у propose
+    и narrate разные требования к классу модели: перевод фразы в глагол
+    решает самая дешёвая, прозу — нет.
+    """
+
+    def __init__(self, propose_with, narrate_with):
+        self.propose_with = propose_with
+        self.narrate_with = narrate_with
+        self.timing = Timing()
+
+    def structured(self, prompt: str, schema: type[T]) -> T | None:
+        out = self.propose_with.structured(prompt, schema)
+        self._collect(self.propose_with)
+        return out
+
+    def text(self, prompt: str) -> str:
+        out = self.narrate_with.text(prompt)
+        self._collect(self.narrate_with)
+        return out
+
+    def stream(self, prompt: str) -> Iterator[str]:
+        yield from self.narrate_with.stream(prompt)
+        self._collect(self.narrate_with)
+
+    def _collect(self, backend) -> None:
+        inner = getattr(backend, "timing", None)
+        if inner and inner.calls:
+            self.timing.calls.extend(inner.calls)
+            inner.calls.clear()
+
+
+def make_llm(settings: Settings | None = None):
+    """Собрать модель по настройкам. Единственное место, где это решается."""
+    s = settings or Settings()
+    gemini = GeminiLLM(s)
+    if s.propose_backend.lower() == "ollama":
+        return SplitLLM(propose_with=OllamaLLM(s), narrate_with=gemini)
+    return gemini
+
+
+class FakeLLM:
+    """Модель для тестов. Отдаёт заготовленное по очереди и помнит промпты.
+
+    Благодаря ей можно проверить главное: что при невалидном ответе
+    пайплайн не падает, а откатывается на freeform; и что в промпт
+    не попало то, чего персонаж знать не должен.
+    """
+
+    def __init__(self, structured: list[BaseModel | None] | None = None,
+                 texts: list[str] | None = None):
+        self.structured_queue = list(structured or [])
+        self.text_queue = list(texts or [])
+        self.prompts: list[str] = []
+        self.timing = Timing()
+
+    def structured(self, prompt: str, schema: type[T]) -> T | None:
+        self.prompts.append(prompt)
+        return self.structured_queue.pop(0) if self.structured_queue else None
+
+    def text(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return self.text_queue.pop(0) if self.text_queue else "(empty)"
+
+    def stream(self, prompt: str) -> Iterator[str]:
+        yield self.text(prompt)

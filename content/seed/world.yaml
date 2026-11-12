@@ -1,0 +1,306 @@
+# Doreanne Manor — the world.
+# Loaded into SQLite by a script at M1. The model never sees this file whole.
+#
+# Every player-facing name here is content, not code. The engine refers to
+# entities by id; swap the names and the game speaks another language.
+
+zone:
+  id: doreanne_manor
+  name: Doreanne Manor
+  premise: >
+    The player came to steal Sergei Doreanne's portrait to clear a debt.
+    Touching the portrait starts a time loop: to leave it you must walk out
+    of the manor, but any reflection you catch sends time back.
+
+  # Light is a zone-level state. It changes exactly once: when the portrait
+  # is touched.
+  light_before_touch: dim
+  light_after_touch: blazing
+  # Touching the portrait pulls the covers off EVERY mirror at once.
+  # covered: true below is the state BEFORE the touch.
+  uncovers_all_mirrors_on_touch: true
+
+# --- LOCATIONS -------------------------------------------------------------
+# Arranged along a spiral. The storeroom and the library are branches off it,
+# not stops on the main line.
+
+locations:
+
+  - id: entrance_hall
+    name: Entrance Hall
+    description: >
+      A tall cold vestibule. The front door is behind you; ahead, the mouth
+      of a corridor bending away to the left.
+    exits: [outside, corridor]
+    sensory:
+      - a draught under the front door
+      - cold stone and candle wax
+      - the dust lies even, undisturbed
+    affordances: [examine the armour, step outside]
+    is_exit: true
+
+  - id: corridor
+    name: Corridor
+    type: passage
+    description: >
+      A very long corridor that keeps bending — almost a spiral. Every room
+      in the house opens off it.
+    exits: [entrance_hall, drawing_room, storeroom, library, bedroom]
+    sensory:
+      - only one bend is ever visible, the next stays hidden
+      - the floorboards answer a beat late
+      - identical doors at identical intervals
+    # The spiral overlooks itself from its own bends — hence the high risk.
+    notes: the geometry is the real obstacle on the way back
+
+  - id: drawing_room
+    name: Drawing Room
+    description: >
+      A broad room under a hanging chandelier strung with a great many small
+      glass drops. A sideboard along one wall holds the table silver.
+    exits: [corridor]
+    sensory:
+      - the glass drops swing in the draught and knock quietly
+      - the silver is laid out by size, down to the last spoon
+      - the floor under the chandelier is paler, bleached
+    affordances: [cut down the chandelier, put out the candles, cover the sideboard, cross blind]
+    notes: >
+      The main obstacle. Crossed twice: once in the dim and empty-handed,
+      once with every candle burning and the portrait in your arms.
+
+  - id: storeroom
+    name: Storeroom
+    description: >
+      A cramped windowless room stacked with whatever was carried out of the
+      other rooms.
+    exits: [corridor]
+    sensory:
+      - camphor and old fabric
+      - something settles at the back when the door opens
+      - the only room in the house without a single mirror
+    affordances: [search the shelves, take cloth, take candles]
+
+  - id: library
+    name: Library
+    description: >
+      Books floor to ceiling, a ladder on a rail, two chairs at a cold
+      fireplace. A man is sitting in one of them.
+    exits: [corridor]
+    sensory:
+      - the spines are worn unevenly — something was read again and again
+      - the hearth is swept clean
+      - one book always lies open, and never the same one
+    affordances: [speak to the sage, look for the diary, read the papers]
+
+  - id: bedroom
+    name: Bedroom
+    description: >
+      The last room on the spiral. The portrait hangs facing the bed. Beside
+      it stands an enormous full-length mirror under a cloth.
+    exits: [corridor]
+    sensory:
+      - the bed is made but dented — someone sat in it rather than slept
+      - the cloth on the mirror has slipped a hand's width lower than it should
+      - it is quieter here than it ought to be
+    affordances: [take the portrait, examine the mirror, straighten the cloth]
+
+# --- MIRRORS ---------------------------------------------------------------
+# A separate entity, because a mirror has a FIELD OF VIEW. Doreanne hung them
+# to see every corner, so each one faces somewhere specific. A room's
+# reflection_risk is derived from how many surfaces see it, never set by hand.
+
+mirrors:
+
+  - id: hall_armour
+    name: Polished Armour
+    location: entrance_hall
+    covers: [entrance_hall, corridor]
+    covered: false          # nobody counted it as a mirror, so nobody covered it
+    base_risk: 2
+    notes: the trap sits where the player is not looking for one
+
+  - id: chandelier
+    name: Chandelier of Glass Drops
+    location: drawing_room
+    covers: [drawing_room]
+    covered: false
+    base_risk: 6
+    coverable: false        # too many surfaces; no cloth covers it
+    notes: >
+      The main obstacle. Not solved by covering: cut it down, kill the light,
+      cross blind, or find another way.
+
+  - id: silverware
+    name: Table Silver in the Sideboard
+    location: drawing_room
+    covers: [drawing_room]
+    covered: false
+    base_risk: 2
+
+  - id: corridor_mirrors
+    name: Mirrors on the Corridor Bends
+    location: corridor
+    covers: [corridor]
+    covered: true           # covered from the start
+    base_risk: 4
+    notes: hung so the spiral overlooks itself from its own bends
+
+  - id: library_glass
+    name: Bookcase Glass
+    location: library
+    covers: [library]
+    covered: true
+    base_risk: 1
+
+  - id: bedroom_tall_mirror
+    name: The Full-Length Mirror
+    location: bedroom
+    covers: [bedroom]
+    covered: true
+    base_risk: 8
+    notes: >
+      The cloth slips further with every loop. The player takes the portrait
+      standing directly in front of it.
+
+# --- NPCS ------------------------------------------------------------------
+
+npcs:
+
+  - id: sage
+    name: Toretel
+    location: library
+    one_line: >
+      An old man in a chair, dressed in a fashion that no longer exists.
+      Occupied with something small and his own while he talks.
+    wants: nothing
+    attitude: 0
+    remembers_loops: true     # the only thing in the house the reset misses
+    knows:
+      - what is happening in this house and why reflections cannot be met
+      - that there is one way out and it runs through the entrance hall
+      - that shards count the same as whole mirrors
+    secret: how he came to be here, and how long he has been
+    secret_unlocked_by: a successful persuasion check
+    will_never:
+      - offer help first
+      - warn of danger unprompted
+      - ask how the player is doing
+      - explain outright what can be said in passing
+    behavior: >
+      Answers a direct question honestly, never starts one, and does not mind
+      what the player does with the answer. He is at peace with it — that is
+      calm, not coldness. What he says changes with the loop number and with
+      past conversations; how he says it never does.
+    tone_warning: >
+      Oogway from Kung Fu Panda: the aphorism lands only because it is dropped
+      in passing. Show what his hands are doing while he speaks. Without that
+      the model produces a pompous oracle.
+    on_player_failure: does nothing and says nothing
+
+# --- ITEMS -----------------------------------------------------------------
+
+items:
+
+  - id: painting
+    name: Sergei Doreanne's Portrait
+    location: bedroom
+    notes: >
+      On the canvas Doreanne is healthy. Originally the canvas showed him
+      sickly. A neutral cursed artefact of enormous power, built to kill its
+      owner. It has no intent. Add nothing beyond this.
+
+  - id: diary
+    name: Doreanne's Diary
+    location: library
+    notes: >
+      Paranoia about his own safety — hence the mirrors, so he could always
+      look in on any corner. The way he describes what he felt shows a man
+      losing his mind.
+
+  - id: cloth
+    name: Lengths of Cloth and Tablecloths
+    location: storeroom
+    properties: [opaque, flexible]
+    notes: >
+      Good for covering a mirror AND for wearing over the head. The author
+      counts the second as a legitimate solution — the player has to think
+      of it.
+
+  - id: candles
+    name: Candles and Stubs
+    location: storeroom
+    properties: [light_source]
+
+  - id: thieves_tools
+    name: Thieves' Tools
+    held_by: player
+
+  - id: rope
+    name: Rope, 15 m
+    held_by: player
+
+  - id: purchase_note
+    name: Note on the Portrait's Purchase
+    location: library
+    findable: true
+    text: >
+      The portrait cost Doreanne nothing. It came with a line of promise: it
+      will protect its owner inside the house, and will not let him flee from
+      danger outside it. A guarantee that is the curse — it reads as a
+      blessing and works as a lock.
+
+  - id: scratches
+    name: Eighteen Scratches
+    location: entrance_hall
+    findable: true
+    text: >
+      Eighteen tally marks. The first are even, the last plainly are not, as
+      though the hand had stopped obeying. Someone counted the loops and
+      counted all the way to the end.
+
+  - id: threat_letter
+    name: A Letter Threatening Doreanne
+    location: bedroom
+    findable: true
+    hidden_under: the pillow
+    requires_check: Perception
+    text: >
+      A letter threatening Doreanne. It explains what, exactly, he wanted
+      protection from.
+
+  - id: painting_signature
+    name: Signature on the Back of the Canvas
+    attached_to: painting
+    findable: true
+    text: >
+      Written on the reverse of the canvas: Taisha. She made the portrait —
+      an accomplished sorcerer. Hence its magic, and its curse.
+
+# --- PLAYER CHARACTER ------------------------------------------------------
+# Rogue 2, D&D 5e. The player invents their own race and backstory; the model
+# derives the creditor and the sum from it (flavour only, affects nothing).
+
+player:
+  class: Rogue
+  level: 2
+  abilities: {str: 8, dex: 16, con: 14, int: 10, wis: 12, cha: 13}
+  hp: 17
+  ac: 14
+  proficiency: 2
+  saves: [dex, int]
+  speed_m: 9
+  # The modifier is not stored — it is derived. See Player.skill_mod.
+  skills:
+    Stealth:        {expertise: true}
+    Perception:     {expertise: true}
+    Sleight_of_Hand: {expertise: false}
+    Acrobatics:     {expertise: false}
+    Persuasion:     {expertise: false}
+    Investigation:  {expertise: false}
+  features:
+    - Cunning Action (Dash, Disengage, Hide as a bonus action)
+    - Thieves' Tools
+    - Sneak Attack 1d6 (almost certainly useless in an empty house)
+  starting_equipment: [leather armour, two daggers, thieves_tools, rope]
+  # Wisdom 12 — death moves to loop 18 (see story.yaml). The same score
+  # drains by one per loop from loop 6 onward.

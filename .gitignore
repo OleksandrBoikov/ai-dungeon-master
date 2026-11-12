@@ -1,0 +1,20 @@
+.env
+*.db
+*.sqlite3
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+.DS_Store
+.vscode/
+.idea/
+
+# рабочие артефакты, не код
+runs/
+*.bak
+game_ru_backup/
+claude_tone_check.py

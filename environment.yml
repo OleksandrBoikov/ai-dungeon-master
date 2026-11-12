@@ -1,0 +1,37 @@
+# AI Dungeon Master — окружение под M0–M3.
+# Эмбеддинги и FastAPI появятся на M4/M6, сейчас их сознательно нет.
+#
+#   conda env create -f environment.yml
+#   conda activate aidm
+#
+name: aidm
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.12
+  - pip
+
+  - pip:
+      # ядро: схемы, валидация, конфиг из .env
+      - pydantic>=2.11
+      - pydantic-settings>=2.15
+      - python-dotenv>=1.2
+
+      # провайдер LLM (бесплатный тариф Google AI Studio)
+      - google-genai>=2.0
+      - httpx>=0.28        # локальная модель через Ollama
+
+      # состояние мира
+      - sqlmodel>=0.0.42
+      - pyyaml>=6.0
+
+      # временный UI на M2–M5, на M6 заменится
+      - streamlit>=1.60
+
+      # инструменты разработки
+      - pytest>=9.0
+      - pytest-cov
+      - ruff>=0.16
+      - rich>=15.0

@@ -1,0 +1,187 @@
+# The story frame. Read by the beat manager — plain code, never the model.
+
+story:
+  id: doreanne_heist
+  premise: >
+    The player came to take the portrait and clear a debt. Touching it starts
+    the loop. The only way out of the loop is out of the manor — but the house
+    is full of mirrors, and any reflection sends time back.
+
+# --- LOOP RULES ------------------------------------------------------------
+# The most important section. A two-tier state model.
+
+loop:
+  trigger: the player saw their own reflection
+  reset_to: the moment the portrait was touched
+
+  # Survives the rewind:
+  persists:
+    - cracked and shattered mirrors
+    - what the player knows (outside the engine, in their head)
+    - the sage's memory
+    - lost Wisdom
+    - the loop counter
+
+  # Reset:
+  resets:
+    - the player's position
+    - inventory
+    - doors, locks, covered mirrors (the rewind returns them to the moment of
+      the touch, which means UNCOVERED)
+    - the cut-down chandelier
+    - extinguished candles
+    - everything else
+
+  # Why the mirrors crack: the artefact must take something in exchange for
+  # power. Doreanne is dead, so the only thing left to act on is the mirrors,
+  # the direct source of reflections. Every rewind is paid for in glass.
+  escalation:
+    loop_1: cracks only, no shards yet
+    loops_2_to_5: shards accumulate, more reflecting surfaces
+    loop_5: ceiling — no new shards appear
+    loop_6_plus: minus one Wisdom per loop
+    wisdom_zero: the hero loses his mind and dies
+
+  # The loop is bound to the hero, not to the portrait. Dropping it and hanging
+  # it back does not help — the effect holds while he is in the house. It ends
+  # at the exit, with or without the portrait.
+  bound_to: player
+
+  # For the demo the numbers have to be compressed — 16 loops is 300+ turns and
+  # no player will get there. Keep it config, not constants.
+  demo_tuning:
+    wisdom_drain_from_loop: 3
+    drain_per_loop: 2          # 12 -> 0 across loops 3..8
+    death_at_loop: 9
+  full_version:
+    wisdom_drain_from_loop: 6
+    drain_per_loop: 1          # 12 -> 0 across loops 6..17
+    death_at_loop: 18
+
+# --- UNRELIABLE NARRATOR ---------------------------------------------------
+# Losing Wisdom is shown by the descriptions degrading, never by a number.
+# Technically this is a context-assembly parameter: the lower the Wisdom, the
+# less room data reaches the prompt.
+
+narrator_degradation:
+  wis_10_plus:  {sensory_details: 3, list_all_objects: true,  accuracy: full}
+  wis_6_to_9:   {sensory_details: 2, list_all_objects: false, accuracy: full}
+  wis_3_to_5:   {sensory_details: 1, list_all_objects: false, accuracy: full}
+  wis_1_to_2:   {sensory_details: 1, list_all_objects: false, accuracy: one_detail_wrong}
+  note: >
+    The first degradation has to read as design, not as a bug. The sage is a
+    convenient place for the hint: he can let slip that the house has started
+    telling you wrong. Before the second or third loop this is unreadable.
+
+# --- BEATS -----------------------------------------------------------------
+
+beats:
+
+  - id: b1_arrival
+    summary: The hero is delivered to the manor, to the front door. The house is dim.
+    requires: []
+    authored_text: null      # the author writes this himself in opening.md
+    on_enter:
+      set_flags: [at_manor]
+      set_light: dim
+    exit_any_of:
+      - location: corridor
+
+  - id: b2_explore
+    summary: >
+      Free exploration. Dim light, the corridor mirrors still covered, risk at
+      its lowest. Here the player either gathers gear and knowledge or runs
+      straight at the portrait empty-handed. There is no punishment, but there
+      is a difference.
+    requires: [{flag: at_manor}]
+    optional: true
+    exit_any_of:
+      - flag: touched_painting
+
+  - id: b3_touch
+    summary: >
+      The player takes the portrait. Every candle lights at once. The loop is
+      running — this is the moment every later rewind returns to.
+    requires: [{location: bedroom}]
+    on_enter:
+      set_flags: [touched_painting, loop_active]
+      set_light: blazing
+      uncover_all_mirrors: true   # the covers slip off every mirror at once
+      snapshot_state: true
+    exit_any_of:
+      - location: corridor
+
+  - id: b4_escape
+    summary: >
+      The way back. Repeats every loop and never under the same conditions:
+      more shards, less Wisdom. The drawing room and its chandelier stand
+      between the bedroom and the door, and cannot be gone around.
+    requires: [{flag: loop_active}]
+    repeatable: true
+    exit_any_of:
+      - ending: escaped
+      - ending: madness
+
+# --- ENDINGS ---------------------------------------------------------------
+
+endings:
+
+  - id: escaped
+    when: {location: outside, has_item: painting}
+    summary: Walked out of the manor with the portrait. The debt is cleared.
+
+  - id: madness
+    when: {wisdom: 0}
+    summary: >
+      The hero loses his mind and dies — precisely what happened to Doreanne.
+      This is an ending, not a game over: the portrait has a new owner.
+
+  - id: escaped_empty_handed
+    when: {location: outside, lacks_item: painting}
+    summary: >
+      Walked out alive, without the portrait. The loop lets go — it was holding
+      on to him, not to the canvas. The debt remains.
+
+# --- PRESSURE --------------------------------------------------------------
+# Never block the player. Have the world act instead.
+
+pressure:
+  - after_idle_turns: 5
+    when_beat: b2_explore
+    event: Something settles deeper in the house, as though a cloth had shifted.
+
+  - after_idle_turns: 4
+    when_beat: b4_escape
+    event: The cloth on the bedroom mirror slips another finger's width.
+
+# --- KNOWLEDGE GATED BY LOOP -----------------------------------------------
+# Same gating as scene-gated knowledge, keyed on the loop number instead.
+# Until it opens, these lines never enter the context at all. Not "tell the
+# model not to let it slip" — simply do not give it the lines.
+
+gated_knowledge:
+  - fact: shards count the same as whole mirrors
+    revealed_at_loop: 2
+    source: sage
+
+  - fact: the mirrors on the corridor bends see straight through the spiral
+    revealed_at_loop: 3
+    source: sage
+
+  - fact: the house begins describing itself wrongly as you weaken
+    revealed_at_loop: 3
+    source: sage
+
+  - fact: the sage remembers every loop and has been here a very long time
+    revealed_by: a successful persuasion check
+    source: sage
+
+# --- VISUAL GROUNDWORK -----------------------------------------------------
+# Nothing renders. These fields live in state from day one so that adding
+# pictures later is a mapping job, not an engine rewrite.
+
+scenes:
+  - {id: sc_hall,     beat: b1_arrival, background: hall_dim,        cast: [],     mood: cold}
+  - {id: sc_library,  beat: b2_explore, background: library_dim,     cast: [sage], mood: calm}
+  - {id: sc_bedroom,  beat: b3_touch,   background: bedroom_blazing, cast: [],     mood: tense}
+  - {id: sc_drawing,  beat: b4_escape,  background: drawing_blazing, cast: [],     mood: tense}
