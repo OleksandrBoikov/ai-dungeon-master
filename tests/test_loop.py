@@ -94,10 +94,12 @@ def test_player_and_inventory_reset(world):
     _wreck(world)
     after = restore(snap, world)
     assert after.player.location == "entrance_hall"
-    # Руки не пустые: воровские инструменты и верёвка — стартовое снаряжение,
-    # оно было при игроке и в момент касания. Сбрасывается именно добытое.
+    # Руки не пустые: стартовое снаряжение было при игроке и в момент
+    # касания, сбрасывается именно добытое после. Сверяемся со снимком,
+    # а не со списком предметов: список — это контент, он меняется, и
+    # добавление кинжалов в мир не должно ронять тест про петлю.
     assert "painting" not in after.held()
-    assert set(after.held()) == {"thieves_tools", "rope"}
+    assert set(after.held()) == set(snap.state.held())
     assert "took_painting" not in after.flags
 
 

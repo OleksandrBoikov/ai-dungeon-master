@@ -94,14 +94,26 @@ def test_light_needs_an_actual_source(world):
 # --- срезать ----------------------------------------------------------------
 
 
+def test_the_player_starts_with_something_sharp(world):
+    """Главное препятствие игры обязано быть проходимым тем, что дано.
+
+    Люстру задумано срезать — и какое-то время это было невозможно:
+    кинжалы существовали строкой в starting_equipment, а предмета
+    со свойством SHARP в мире не было ни одного. Глагол cut не мог
+    сработать никогда, а тест этого не ловил, потому что подставлял
+    свойство руками.
+    """
+    sharp = [i for i in world.items.values()
+             if Prop.SHARP in i.properties and i.held_by == "player"]
+    assert sharp, "у игрока на старте нет ничего острого — cut недостижим"
+
+
 def test_cutting_the_chandelier_down_helps_but_not_entirely(world):
     """Груда на полу всё ещё поблёскивает — просто смотрит в потолок."""
     world.player.location = "drawing_room"
-    give(world, "thieves_tools")
-    world.items["thieves_tools"].properties = {Prop.SHARP}
     before = world.mirrors["chandelier"].active_risk
 
-    out = do_cut(world, "chandelier", "thieves tools")
+    out = do_cut(world, "chandelier", "daggers")
     after = world.mirrors["chandelier"].active_risk
     assert out.ok and 0 < after < before
 

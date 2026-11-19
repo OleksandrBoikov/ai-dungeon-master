@@ -235,6 +235,15 @@ items:
     name: Thieves' Tools
     held_by: player
 
+  - id: daggers
+    name: Two Daggers
+    held_by: player
+    properties: [sharp]
+    notes: >
+      The rogue's starting weapons. In an empty house they are not weapons
+      at all — they are the only sharp thing the player owns, and the only
+      way the chandelier comes down.
+
   - id: rope
     name: Rope, 15 m
     held_by: player
