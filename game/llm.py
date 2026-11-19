@@ -65,22 +65,89 @@ class Settings(BaseSettings):
     dm_model_narrate: str = "gemini-3.6-flash"
 
 
+@dataclass(frozen=True)
+class Call:
+    """Один вызов модели: сколько занял и во что обошёлся.
+
+    Токены приходят от провайдера, а не считаются нами. Своя оценка
+    «символы делить на четыре» годится прикинуть порядок, но платишь
+    ты по счётчику провайдера, и расходятся они заметно.
+    """
+
+    what: str
+    seconds: float
+    prompt_chars: int
+    prompt_tokens: int = 0
+    cached_tokens: int = 0
+    output_tokens: int = 0
+
+    @property
+    def cached_share(self) -> float:
+        return self.cached_tokens / self.prompt_tokens if self.prompt_tokens else 0.0
+
+
+def _usage(resp) -> tuple[int, int, int]:
+    """Вытащить (вход, из кэша, выход) из ответа провайдера.
+
+    Защитно: имена полей у google-genai за год менялись дважды, а падать
+    из-за счётчика посреди партии недопустимо. Не нашли — вернули нули,
+    и Timing просто не покажет токены.
+    """
+    usage = getattr(resp, "usage_metadata", None) or getattr(resp, "usage", None)
+    if usage is None:
+        return 0, 0, 0
+
+    def pick(*names: str) -> int:
+        for n in names:
+            v = getattr(usage, n, None)
+            if isinstance(v, int):
+                return v
+        return 0
+
+    return (pick("prompt_token_count", "input_tokens", "total_input_tokens"),
+            pick("cached_content_token_count", "total_cached_tokens",
+                 "cached_tokens"),
+            pick("candidates_token_count", "output_tokens",
+                 "total_output_tokens"))
+
+
 @dataclass
 class Timing:
     """Сколько заняли вызовы на этом ходу. Без этого оптимизировать нечего:
     сеть, обработка промпта и генерация — три разные беды с разной починкой."""
 
-    calls: list[tuple[str, float, int]] = field(default_factory=list)
+    calls: list[Call] = field(default_factory=list)
 
-    def add(self, what: str, seconds: float, prompt_chars: int) -> None:
-        self.calls.append((what, seconds, prompt_chars))
+    def add(self, what: str, seconds: float, prompt_chars: int,
+            resp=None) -> None:
+        tokens_in, cached, tokens_out = _usage(resp) if resp is not None else (0, 0, 0)
+        self.calls.append(Call(what, seconds, prompt_chars,
+                               tokens_in, cached, tokens_out))
 
     @property
     def total(self) -> float:
-        return sum(c[1] for c in self.calls)
+        return sum(c.seconds for c in self.calls)
+
+    @property
+    def prompt_tokens(self) -> int:
+        return sum(c.prompt_tokens for c in self.calls)
+
+    @property
+    def cached_tokens(self) -> int:
+        return sum(c.cached_tokens for c in self.calls)
 
     def __str__(self) -> str:
-        parts = [f"{w} {sec:.1f}s/{chars // 1000}k" for w, sec, chars in self.calls]
+        parts = []
+        for c in self.calls:
+            bit = f"{c.what} {c.seconds:.1f}s/{c.prompt_chars // 1000}k"
+            if c.prompt_tokens:
+                bit += f" {c.prompt_tokens}tok"
+                # Ноль кэша показываем явно: молчание здесь читалось бы
+                # как «кэш работает», а он может просто не дотягивать
+                # до минимального порога модели.
+                bit += (f" ({c.cached_share:.0%} cached)" if c.cached_tokens
+                        else " (cache miss)")
+            parts.append(bit)
         return " + ".join(parts) + f" = {self.total:.1f}s"
 
 
@@ -115,7 +182,7 @@ class GeminiLLM:
             config={"response_mime_type": "application/json",
                     "response_schema": schema},
         ), "propose")
-        self.timing.add("propose", time.monotonic() - started, len(prompt))
+        self.timing.add("propose", time.monotonic() - started, len(prompt), resp)
         parsed = getattr(resp, "parsed", None)
         if isinstance(parsed, schema):
             return parsed
@@ -128,7 +195,7 @@ class GeminiLLM:
         started = time.monotonic()
         resp = _with_retries(lambda: self.client.models.generate_content(
             model=self.s.dm_model_narrate, contents=prompt), "narrate")
-        self.timing.add("narrate", time.monotonic() - started, len(prompt))
+        self.timing.add("narrate", time.monotonic() - started, len(prompt), resp)
         return (resp.text or "").strip()
 
     def stream(self, prompt: str) -> Iterator[str]:
@@ -144,13 +211,20 @@ class GeminiLLM:
         stream = _with_retries(
             lambda: self.client.models.generate_content_stream(
                 model=self.s.dm_model_narrate, contents=prompt), "narrate")
+        last_chunk = None
         for chunk in stream:
             if first:
                 self.timing.add("narrate(first chunk)",
                                 time.monotonic() - started, len(prompt))
                 first = False
+            last_chunk = chunk
             if chunk.text:
                 yield chunk.text
+        # Счётчики провайдер присылает в последнем куске, а не в первом,
+        # поэтому отдельной записью в конце — иначе токенов не видно вовсе.
+        if last_chunk is not None:
+            self.timing.add("narrate(total)", time.monotonic() - started,
+                            len(prompt), last_chunk)
 
 
 class OllamaLLM:
