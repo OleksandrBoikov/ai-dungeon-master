@@ -18,3 +18,6 @@ runs/
 *.bak
 game_ru_backup/
 claude_tone_check.py
+
+# выгрузка промптов для плейграунда — генерится скриптом
+prompts/
