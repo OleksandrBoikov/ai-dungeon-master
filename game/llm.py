@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     propose_backend: str = "gemini"
     ollama_model: str = "llama3:8b"
     ollama_host: str = "http://localhost:11434"
+    # Ждать классификацию минуту — уже бессмысленно: столько она занимает
+    # только когда что-то сломалось, а знать об этом надо быстро.
+    ollama_timeout: int = 45
+    # Режим размышления у thinking-моделей. Для propose он вреден, см. _chat.
+    ollama_think: bool = False
     # Разные задачи — разные модели. propose это перевод фразы в один из
     # четырнадцати глаголов, с ним справится и самая быстрая; narrate пишет
     # прозу, и вот тут экономить нельзя.
@@ -245,23 +250,67 @@ class OllamaLLM:
 
         self.s = settings or Settings()
         self.model = self.s.ollama_model
-        self.client = httpx.Client(base_url=self.s.ollama_host, timeout=120)
+        self.client = httpx.Client(base_url=self.s.ollama_host,
+                                   timeout=self.s.ollama_timeout)
         self.timing = Timing()
+        self._httpx = httpx
 
     def _chat(self, prompt: str, fmt: dict | None = None) -> str:
+        """Один запрос к локальной модели.
+
+        think=False здесь не из экономии. Thinking-модель хочет сначала
+        выдать блок рассуждений, а format держит её грамматикой JSON-схемы
+        и этого не позволяет. Эти два требования упираются друг в друга,
+        и генерация уходит в стену до самого таймаута — ровно так qwen3.5
+        молчал две минуты на фразе «I go to the corridor».
+
+        num_predict — вторая страховка от того же: ответ по схеме короткий,
+        и если модель пишет пятисотый токен, она уже не классифицирует.
+        """
         body: dict = {"model": self.model, "stream": False,
-                      "messages": [{"role": "user", "content": prompt}]}
+                      "messages": [{"role": "user", "content": prompt}],
+                      "options": {"num_predict": 512}}
         if fmt is not None:
             body["format"] = fmt
+        if not self.s.ollama_think:
+            body["think"] = False
+
+        try:
+            resp = self._post(body)
+        except self._httpx.TimeoutException as exc:
+            raise RuntimeError(
+                f"Ollama не ответила за {self.s.ollama_timeout}s "
+                f"({self.model}). Обычно это не зависший сервер, а модель, "
+                f"которая не может уложиться в схему: проверь, что think "
+                f"выключен, и попробуй модель поменьше.") from exc
+        except self._httpx.ConnectError as exc:
+            raise RuntimeError(
+                f"Ollama не слушает {self.s.ollama_host}. "
+                f"Запущена ли она? ({exc})") from exc
+        except Exception as exc:
+            raise RuntimeError(
+                f"Ollama ответила ошибкой на модели {self.model}. "
+                f"Есть ли она в ollama list? ({exc})") from exc
+
+        return resp.json()["message"]["content"]
+
+    def _post(self, body: dict):
+        """Послать запрос, пережив модель без поддержки think.
+
+        Документация не говорит, что делает сервер с think на обычной
+        модели, поэтому не гадаем: получили отказ — повторяем без него.
+        """
         try:
             resp = self.client.post("/api/chat", json=body)
             resp.raise_for_status()
-        except Exception as exc:
-            raise RuntimeError(
-                f"Ollama is not answering at {self.s.ollama_host}. "
-                f"Is it running, and is the model {self.model} present? "
-                f"Check with: ollama list. ({exc})") from exc
-        return resp.json()["message"]["content"]
+            return resp
+        except self._httpx.HTTPStatusError:
+            if "think" not in body:
+                raise
+            body = {k: v for k, v in body.items() if k != "think"}
+            resp = self.client.post("/api/chat", json=body)
+            resp.raise_for_status()
+            return resp
 
     def structured(self, prompt: str, schema: type[T]) -> T | None:
         started = time.monotonic()

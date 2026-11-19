@@ -83,8 +83,21 @@ def main() -> None:
     llm, name = backend(sys.argv)
     story = load_story()
 
-    print(f"propose: {name} · {len(CASES)} cases\n")
+    print(f"propose: {name} · {len(CASES)} cases")
+
+    # Прогрев. Первый вызов грузит веса в память, и на Air это десятки
+    # секунд — попади они в выборку, медиана перестанет что-либо значить.
+    print("  прогрев …", flush=True)
+    warm = load_world()
+    try:
+        propose(llm, warm, story, "I look around", retries=0)
+    except Exception as exc:
+        print(f"\n  модель не ответила даже на прогреве:\n  {exc}\n")
+        return
+    print()
+
     hits, times = 0, []
+    errors = []
 
     for case in CASES:
         state = load_world()
@@ -94,7 +107,8 @@ def main() -> None:
             actions = propose(llm, state, story, case.text, retries=0)
             got = tuple(a.kind for a in actions)
         except Exception as exc:
-            got = (f"error: {type(exc).__name__}",)
+            got = ("error",)
+            errors.append(str(exc))
         elapsed = time.monotonic() - started
         times.append(elapsed)
 
@@ -108,6 +122,11 @@ def main() -> None:
 
     print(f"\n  {hits}/{len(CASES)} верно · медиана {statistics.median(times):.1f}s "
           f"· всего {sum(times):.0f}s")
+
+    if errors:
+        # Текст ошибки, а не только её класс: «error: RuntimeError» ничего
+        # не говорит, а причина почти всегда написана в сообщении.
+        print(f"\n  ошибок: {len(errors)}. Первая:\n  {errors[0]}")
 
     if hits < len(CASES) * 0.75:
         print("\nНиже трёх четвертей — для propose это мало. Промахи поедут")
