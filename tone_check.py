@@ -4,35 +4,35 @@
 
 Зародыш эвал-харнесса с M5: там же будет автосудья, здесь судья — ты.
 
-    python tone_check.py
+    python tone_check.py                  облачная модель из .env
+    python tone_check.py --ollama         локально, бесплатно
+    python tone_check.py --ollama mistral:7b
     python tone_check.py --diff
+
+ЧТО ПОКАЗЫВАЕТ ЛОКАЛЬНЫЙ ПРОГОН, А ЧТО НЕТ.
+
+Тон на маленькой модели калибровать нельзя: увидишь её потолок, а не
+недостатки промпта. Правки, сделанные под слабую модель, на облачной
+окажутся вредными — это та же ошибка, что общие сцены у примеров
+и тестовых кейсов, только дороже.
+
+Но провалы ПРОМПТА видны на любой модели, и локальный прогон их ловит
+бесплатно: утечка закрытого знания, выдуманные числа бросков, концовка
+вопросом «что будешь делать?», пересказ действия игрока вместо описания
+изменений, сочувствие на провале. Прозу не суди, структуру суди.
 """
 
 from __future__ import annotations  # ДОЛЖЕН быть первым выражением в файле
 
 import argparse
 import datetime as dt
-import logging
 import pathlib
 import sys
 
-from google import genai
-from pydantic import ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
-
-# SDK шумит про AFC при передаче Pydantic-схемы. Это предупреждение, не ошибка.
-for _n in ("google_genai.models", "google.genai.models"):
-    logging.getLogger(_n).setLevel(logging.ERROR)
+from game.llm import GeminiLLM, OllamaLLM, Settings
 
 CONTENT = pathlib.Path("content")
 RUNS = pathlib.Path("runs")
-
-
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-
-    gemini_api_key: str
-    dm_model_narrate: str = "gemini-3.6-flash"
 
 
 # Восемь ситуаций по особняку Дореана.
@@ -121,30 +121,41 @@ The engine returned: {case['outcome']}
 Describe what happened. The narrator's text only, nothing else."""
 
 
-def run() -> pathlib.Path:
-    try:
-        settings = Settings()
-    except ValidationError:
-        sys.exit("Нет GEMINI_API_KEY — проверь .env")
+def pick_model(local: bool, named: str | None):
+    """Собрать модель. Прогон идёт через game/llm.py, а не мимо него:
+    оттуда достаются ретраи на 503 и счётчик токенов."""
+    settings = Settings(ollama_model=named) if named else Settings()
+    if local:
+        return OllamaLLM(settings), settings.ollama_model, True
+    if not settings.gemini_api_key:
+        sys.exit("Нет GEMINI_API_KEY — проверь .env "
+                 "(или гоняй локально: python tone_check.py --ollama)")
+    return GeminiLLM(settings), settings.dm_model_narrate, False
+
+
+def run(local: bool = False, named: str | None = None) -> pathlib.Path:
+    llm, model, is_local = pick_model(local, named)
 
     persona = (CONTENT / "dm_persona.md").read_text(encoding="utf-8")
     examples = (CONTENT / "style_examples.md").read_text(encoding="utf-8")
-
-    client = genai.Client(api_key=settings.gemini_api_key)
 
     RUNS.mkdir(exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out = RUNS / f"{stamp}.md"
 
-    lines = [f"# Run {stamp}", f"\nModel: `{settings.dm_model_narrate}`\n"]
+    lines = [f"# Run {stamp}", f"\nModel: `{model}`\n"]
+    if is_local:
+        # Пометка в самом файле: через месяц не вспомнишь, какой прогон
+        # был на чём, и начнёшь сравнивать несравнимое.
+        lines.append("\n> Локальный прогон. Суди структуру, не прозу: "
+                     "длина и красота здесь — потолок модели, а не промпта.\n")
 
     for case in CASES:
         print(f"  {case['name']} …", flush=True)
-        response = client.models.generate_content(
-            model=settings.dm_model_narrate,
-            contents=build_prompt(case, persona, examples),
-        )
-        text = (response.text or "").strip()
+        try:
+            text = llm.text(build_prompt(case, persona, examples)).strip()
+        except Exception as exc:
+            text = f"**ОШИБКА:** {exc}"
         lines += [
             f"\n---\n\n## {case['name']}",
             f"\n*{case['player']}*  \n`{case['outcome']}`\n",
@@ -153,6 +164,8 @@ def run() -> pathlib.Path:
         ]
 
     out.write_text("\n".join(lines), encoding="utf-8")
+    if llm.timing.calls:
+        print(f"\n  {llm.timing}")
     return out
 
 
@@ -166,12 +179,15 @@ def show_diff() -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--diff", action="store_true")
+    parser.add_argument("--ollama", nargs="?", const="", metavar="MODEL",
+                        help="гнать локально; можно указать модель, "
+                             "иначе берётся OLLAMA_MODEL из .env")
     args = parser.parse_args()
 
     if args.diff:
         show_diff()
     else:
-        path = run()
+        path = run(local=args.ollama is not None, named=args.ollama or None)
         print(f"\nГотово: {path}\n")
         print("По каждому ответу спроси себя:")
         print("  1. 70–130 слов?")

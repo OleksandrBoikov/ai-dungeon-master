@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     # Где разбирать фразу игрока. "ollama" — локально, бесплатно и без
     # сетевой задержки; "gemini" — как было.
     propose_backend: str = "gemini"
-    ollama_model: str = "qwen3:8b"
+    ollama_model: str = "llama3:8b"
     ollama_host: str = "http://localhost:11434"
     # Разные задачи — разные модели. propose это перевод фразы в один из
     # четырнадцати глаголов, с ним справится и самая быстрая; narrate пишет
