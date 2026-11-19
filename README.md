@@ -9,7 +9,7 @@ The model never chooses the outcome of a check.
 
     conda env create -f environment.yml
     conda activate aidm
-    cp .env.example .env      # key from https://aistudio.google.com/apikey
+    cp .env.example .env      # add an OpenAI or Gemini key
 
     python playthrough.py     # full game, scripted, zero model calls
     python play.py            # play it yourself in the terminal
@@ -46,6 +46,24 @@ the result cannot soften it.
     tests/              unit tests, no network
     runs/               tone_check.py runs, for comparing prompt revisions
     content_ru/         the original Russian content
+
+## Providers
+
+`PROVIDER` picks between OpenAI and Gemini; `game/llm.py` is the only file
+that knows which. Each turn uses two models — a cheap one to turn the
+player's sentence into a verb, a better one to write the prose — because
+those are different jobs, not to save pennies.
+
+The prompt puts the persona and the style examples first and the scene
+last, so the unchanged prefix can be cached. That only pays off above the
+provider's minimum: OpenAI caches from 1,024 tokens and bills cached input
+at a twentieth of the rate, so an ~87% hit rate on a 2,565-token prompt is
+normal. Gemini's minimum is 4,096, which this prompt never reached — the
+ordering was right and the saving was imaginary. `cache_check.py` settles
+it in two calls rather than by arithmetic.
+
+Reasoning effort is set to none. Reasoning tokens bill as output, output is
+already about three quarters of the bill, and neither job needs it.
 
 ## Two things worth looking at
 

@@ -22,7 +22,7 @@ import random
 
 from game import context, narrate
 from game.engine import Engine
-from game.llm import GeminiLLM, Settings
+from game.llm import Settings, cloud_llm
 from game.models import load_world
 from game.story import load_story
 
@@ -30,18 +30,24 @@ from game.story import load_story
 # Цифры Google меняет вместе с моделями — сверяйся с
 # https://ai.google.dev/gemini-api/docs/caching
 MINIMUM = {
+    # OpenAI: один порог на всё семейство, и он вдвое ниже нашего промпта —
+    # поэтому здесь кэш работает, а у Gemini не работал никогда.
+    "gpt-6-luna": 1024,
+    "gpt-6.1-terra": 1024,
+    "gpt-6.2-sol": 1024,
+    "gpt-6.2-astra": 1024,
+    # Gemini
     "gemini-2.5-flash": 2048,
     "gemini-2.5-pro": 2048,
     "gemini-3.6-flash": 4096,
     "gemini-3.8-flash": 4096,
-    "gemini-3.1-pro-preview": 4096,
     "gemini-4-argon": 4096,
 }
 
 
 def main() -> None:
     settings = Settings()
-    llm = GeminiLLM(settings)
+    llm = cloud_llm(settings)
     model = settings.dm_model_narrate
 
     world, story = load_world(), load_story()

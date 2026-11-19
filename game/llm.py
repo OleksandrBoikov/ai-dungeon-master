@@ -27,7 +27,8 @@ T = TypeVar("T", bound=BaseModel)
 # Провайдер иногда отвечает 503 «высокий спрос». Это не ошибка кода
 # и не повод рушить партию: подождать и повторить. Три попытки с ростом
 # паузы покрывают почти все такие всплески.
-RETRY_ON = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "INTERNAL")
+RETRY_ON = ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500",
+            "INTERNAL", "rate_limit", "overloaded", "server_error")
 RETRIES = 3
 
 
@@ -52,10 +53,14 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     gemini_api_key: str = ""
+    gpt_api_key: str = ""
 
-    # Где разбирать фразу игрока. "ollama" — локально, бесплатно и без
-    # сетевой задержки; "gemini" — как было.
-    propose_backend: str = "gemini"
+    # Какой облачный провайдер: openai или gemini. Модели задаются ниже
+    # и должны соответствовать выбранному — идентификаторы у них разные.
+    provider: str = "openai"
+
+    # Где разбирать фразу игрока: "cloud" или "ollama" (локально).
+    propose_backend: str = "cloud"
     ollama_model: str = "llama3:8b"
     ollama_host: str = "http://localhost:11434"
     # Ждать классификацию минуту — уже бессмысленно: столько она занимает
@@ -66,8 +71,15 @@ class Settings(BaseSettings):
     # Разные задачи — разные модели. propose это перевод фразы в один из
     # четырнадцати глаголов, с ним справится и самая быстрая; narrate пишет
     # прозу, и вот тут экономить нельзя.
-    dm_model_propose: str = "gemini-3.6-flash-lite"
-    dm_model_narrate: str = "gemini-3.6-flash"
+    dm_model_propose: str = "gpt-6-luna"
+    dm_model_narrate: str = "gpt-6.1-terra"
+
+    # Уровень размышления. Для нас "none" — и это не экономия на спичках:
+    # токены размышления биллятся как выход, по самой дорогой ставке,
+    # а выход у нас и так две трети счёта. Классификации фразы в глагол
+    # рассуждать не о чем, а проза пишется по персоне и примерам, а не
+    # выводится логически.
+    openai_effort: str = "none"
 
 
 @dataclass(frozen=True)
@@ -85,35 +97,41 @@ class Call:
     prompt_tokens: int = 0
     cached_tokens: int = 0
     output_tokens: int = 0
+    reasoning_tokens: int = 0
 
     @property
     def cached_share(self) -> float:
         return self.cached_tokens / self.prompt_tokens if self.prompt_tokens else 0.0
 
 
-def _usage(resp) -> tuple[int, int, int]:
-    """Вытащить (вход, из кэша, выход) из ответа провайдера.
+def _usage(resp) -> tuple[int, int, int, int]:
+    """Вытащить (вход, из кэша, выход, размышление) из ответа провайдера.
 
-    Защитно: имена полей у google-genai за год менялись дважды, а падать
-    из-за счётчика посреди партии недопустимо. Не нашли — вернули нули,
-    и Timing просто не покажет токены.
+    Защитно и по двум формам сразу. Gemini кладёт всё плоско в
+    usage_metadata, OpenAI — в usage, причём кэш и размышление прячет
+    на уровень глубже, в input_tokens_details и output_tokens_details.
+    Падать из-за счётчика посреди партии недопустимо, поэтому не нашли —
+    вернули нули, и Timing просто не покажет токены.
     """
     usage = getattr(resp, "usage_metadata", None) or getattr(resp, "usage", None)
     if usage is None:
-        return 0, 0, 0
+        return 0, 0, 0, 0
 
-    def pick(*names: str) -> int:
+    def pick(obj, *names: str) -> int:
         for n in names:
-            v = getattr(usage, n, None)
+            v = getattr(obj, n, None)
             if isinstance(v, int):
                 return v
         return 0
 
-    return (pick("prompt_token_count", "input_tokens", "total_input_tokens"),
-            pick("cached_content_token_count", "total_cached_tokens",
-                 "cached_tokens"),
-            pick("candidates_token_count", "output_tokens",
-                 "total_output_tokens"))
+    inp = getattr(usage, "input_tokens_details", None)
+    out = getattr(usage, "output_tokens_details", None)
+
+    return (pick(usage, "prompt_token_count", "input_tokens"),
+            pick(usage, "cached_content_token_count", "total_cached_tokens")
+            or pick(inp, "cached_tokens"),
+            pick(usage, "candidates_token_count", "output_tokens"),
+            pick(usage, "thoughts_token_count") or pick(out, "reasoning_tokens"))
 
 
 @dataclass
@@ -125,9 +143,8 @@ class Timing:
 
     def add(self, what: str, seconds: float, prompt_chars: int,
             resp=None) -> None:
-        tokens_in, cached, tokens_out = _usage(resp) if resp is not None else (0, 0, 0)
-        self.calls.append(Call(what, seconds, prompt_chars,
-                               tokens_in, cached, tokens_out))
+        counts = _usage(resp) if resp is not None else (0, 0, 0, 0)
+        self.calls.append(Call(what, seconds, prompt_chars, *counts))
 
     @property
     def total(self) -> float:
@@ -152,6 +169,11 @@ class Timing:
                 # до минимального порога модели.
                 bit += (f" ({c.cached_share:.0%} cached)" if c.cached_tokens
                         else " (cache miss)")
+            if c.reasoning_tokens:
+                # Размышление биллится как выход, то есть по самой дорогой
+                # ставке. Видеть его надо всегда: молча оно не заметно,
+                # а в счёте заметно очень.
+                bit += f" +{c.reasoning_tokens}think"
             parts.append(bit)
         return " + ".join(parts) + f" = {self.total:.1f}s"
 
@@ -230,6 +252,91 @@ class GeminiLLM:
         if last_chunk is not None:
             self.timing.add("narrate(total)", time.monotonic() - started,
                             len(prompt), last_chunk)
+
+
+class OpenAILLM:
+    """OpenAI Responses API. Две модели: дешёвая на разбор, дорогая на прозу.
+
+    Кэш здесь наконец работает. У Gemini implicit caching включался от
+    4096 токенов, а весь наш промпт — 2565, поэтому не включался никогда.
+    У OpenAI порог 1024, префикс из персоны и примеров его проходит,
+    и для Terra кэшированный вход идёт по 0.05 от обычной ставки.
+    Ровно поэтому персона стоит в начале промпта и её нельзя двигать.
+    """
+
+    def __init__(self, settings: Settings | None = None):
+        from openai import OpenAI
+
+        self.s = settings or Settings()
+        if not self.s.gpt_api_key:
+            raise RuntimeError("no GPT_API_KEY in .env")
+        self.client = OpenAI(api_key=self.s.gpt_api_key)
+        self.timing = Timing()
+
+    def _opts(self, cache_key: str) -> dict:
+        return {
+            "reasoning": {"effort": self.s.openai_effort},
+            # Запросы с одним ключом провайдер направляет в один кэш,
+            # что заметно повышает долю попаданий.
+            "prompt_cache_key": cache_key,
+        }
+
+    def structured(self, prompt: str, schema: type[T]) -> T | None:
+        """None — ожидаемый исход, а не катастрофа: вызывающий решит,
+        повторить или откатиться на безопасное действие."""
+        started = time.monotonic()
+        resp = _with_retries(lambda: self.client.responses.parse(
+            model=self.s.dm_model_propose,
+            input=[{"role": "user", "content": prompt}],
+            text_format=schema,
+            **self._opts("aidm-propose"),
+        ), "propose")
+        self.timing.add("propose", time.monotonic() - started, len(prompt), resp)
+        parsed = getattr(resp, "output_parsed", None)
+        if isinstance(parsed, schema):
+            return parsed
+        try:
+            return schema.model_validate_json(resp.output_text or "")
+        except (ValidationError, json.JSONDecodeError, TypeError, AttributeError):
+            return None
+
+    def text(self, prompt: str) -> str:
+        started = time.monotonic()
+        resp = _with_retries(lambda: self.client.responses.create(
+            model=self.s.dm_model_narrate,
+            input=[{"role": "user", "content": prompt}],
+            **self._opts("aidm-narrate"),
+        ), "narrate")
+        self.timing.add("narrate", time.monotonic() - started, len(prompt), resp)
+        return (resp.output_text or "").strip()
+
+    def stream(self, prompt: str) -> Iterator[str]:
+        """Проза кусками. Общее время то же, но игрок начинает читать
+        через полсекунды вместо четырёх."""
+        started = time.monotonic()
+        first = True
+        stream = _with_retries(lambda: self.client.responses.create(
+            model=self.s.dm_model_narrate,
+            input=[{"role": "user", "content": prompt}],
+            stream=True,
+            **self._opts("aidm-narrate"),
+        ), "narrate")
+        final = None
+        for event in stream:
+            kind = getattr(event, "type", "")
+            if kind == "response.output_text.delta":
+                if first:
+                    self.timing.add("narrate(first chunk)",
+                                    time.monotonic() - started, len(prompt))
+                    first = False
+                if event.delta:
+                    yield event.delta
+            elif kind == "response.completed":
+                final = getattr(event, "response", None)
+        # Счётчики приезжают только в завершающем событии.
+        if final is not None:
+            self.timing.add("narrate(total)", time.monotonic() - started,
+                            len(prompt), final)
 
 
 class OllamaLLM:
@@ -367,13 +474,24 @@ class SplitLLM:
             inner.calls.clear()
 
 
+def cloud_llm(settings: Settings | None = None):
+    """Облачный провайдер по настройке. Идентификаторы моделей у них
+    разные, так что менять provider без смены DM_MODEL_* бессмысленно."""
+    s = settings or Settings()
+    if s.provider.lower() == "gemini":
+        return GeminiLLM(s)
+    if s.provider.lower() == "openai":
+        return OpenAILLM(s)
+    raise RuntimeError(f"unknown PROVIDER {s.provider!r}: openai or gemini")
+
+
 def make_llm(settings: Settings | None = None):
     """Собрать модель по настройкам. Единственное место, где это решается."""
     s = settings or Settings()
-    gemini = GeminiLLM(s)
+    cloud = cloud_llm(s)
     if s.propose_backend.lower() == "ollama":
-        return SplitLLM(propose_with=OllamaLLM(s), narrate_with=gemini)
-    return gemini
+        return SplitLLM(propose_with=OllamaLLM(s), narrate_with=cloud)
+    return cloud
 
 
 class FakeLLM:

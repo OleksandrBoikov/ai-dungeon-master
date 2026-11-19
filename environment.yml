@@ -20,6 +20,7 @@ dependencies:
       - python-dotenv>=1.2
 
       # провайдер LLM (бесплатный тариф Google AI Studio)
+      - openai>=3.0          # Terra/Luna через Responses API
       - google-genai>=2.0
       - httpx>=0.28        # локальная модель через Ollama
 

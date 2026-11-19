@@ -29,7 +29,7 @@ import datetime as dt
 import pathlib
 import sys
 
-from game.llm import GeminiLLM, OllamaLLM, Settings
+from game.llm import OllamaLLM, Settings, cloud_llm
 
 CONTENT = pathlib.Path("content")
 RUNS = pathlib.Path("runs")
@@ -127,10 +127,10 @@ def pick_model(local: bool, named: str | None):
     settings = Settings(ollama_model=named) if named else Settings()
     if local:
         return OllamaLLM(settings), settings.ollama_model, True
-    if not settings.gemini_api_key:
-        sys.exit("Нет GEMINI_API_KEY — проверь .env "
-                 "(или гоняй локально: python tone_check.py --ollama)")
-    return GeminiLLM(settings), settings.dm_model_narrate, False
+    try:
+        return cloud_llm(settings), settings.dm_model_narrate, False
+    except RuntimeError as exc:
+        sys.exit(f"{exc}\n(или гоняй локально: python tone_check.py --ollama)")
 
 
 def run(local: bool = False, named: str | None = None) -> pathlib.Path:

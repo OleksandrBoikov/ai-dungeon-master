@@ -3,7 +3,7 @@
 
     python propose_bench.py llama3:8b        локально, бесплатно
     python propose_bench.py mistral:7b
-    python propose_bench.py --gemini         ~10 облачных запросов
+    python propose_bench.py --cloud          ~13 облачных запросов
 
 Зачем. propose — задача классификации с проверяемым ответом, а значит
 единственное место в проекте, где качество модели можно померить, а не
@@ -26,7 +26,7 @@ import sys
 import time
 from dataclasses import dataclass
 
-from game.llm import GeminiLLM, OllamaLLM, Settings
+from game.llm import OllamaLLM, Settings, cloud_llm
 from game.models import load_world
 from game.propose import propose
 from game.story import load_story
@@ -71,8 +71,8 @@ CASES = [
 
 def backend(argv: list[str]):
     settings = Settings()
-    if "--gemini" in argv:
-        return GeminiLLM(settings), settings.dm_model_propose
+    if "--cloud" in argv:
+        return cloud_llm(settings), settings.dm_model_propose
     model = next((a for a in argv[1:] if not a.startswith("-")), None)
     if model:
         settings = Settings(ollama_model=model)
