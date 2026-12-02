@@ -21,3 +21,4 @@ claude_tone_check.py
 
 # выгрузка промптов для плейграунда — генерится скриптом
 prompts/
+smoke_test.py

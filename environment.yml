@@ -17,15 +17,14 @@ dependencies:
       # ядро: схемы, валидация, конфиг из .env
       - pydantic>=2.11
       - pydantic-settings>=2.15
-      - python-dotenv>=1.2
 
-      # провайдер LLM (бесплатный тариф Google AI Studio)
-      - openai>=3.0          # Terra/Luna через Responses API
-      - google-genai>=2.0
+      # провайдеры модели. Импортируются лениво, внутри своего класса:
+      # неиспользуемый провайдер ничего не стоит при старте.
+      - openai>=3.0        # Luna/Terra через Responses API
+      - google-genai>=2.0  # запасной провайдер
       - httpx>=0.28        # локальная модель через Ollama
 
-      # состояние мира
-      - sqlmodel>=0.0.42
+      # мир и сюжет. Журнал партий — на sqlite3 из стандартной библиотеки.
       - pyyaml>=6.0
 
       # временный UI на M2–M5, на M6 заменится
@@ -35,4 +34,3 @@ dependencies:
       - pytest>=9.0
       - pytest-cov
       - ruff>=0.16
-      - rich>=15.0
