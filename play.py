@@ -5,6 +5,9 @@
     python play.py --seed 5   с фиксированным кубиком, чтобы воспроизвести баг
     python play.py --mute     без модели: только механика, ноль запросов
 
+    python play.py --games        список записанных партий
+    python play.py --replay ID    пересчитать партию из журнала, без модели
+
 Отличие от playthrough.py: там скриптовый бот без модели — приёмочный
 тест M1. Здесь играешь ты, и работают оба вызова модели.
 
@@ -18,6 +21,7 @@ import random
 import sys
 import textwrap
 
+from game.journal import ContentChanged, Journal
 from game.llm import FakeLLM, make_llm
 from game.session import Session
 
@@ -58,12 +62,60 @@ def sheet(sess: Session) -> str:
     return "\n".join(lines)
 
 
+def list_games() -> None:
+    rows = Journal().games()
+    if not rows:
+        print("  журнал пуст")
+        return
+    for g in rows:
+        mark = "" if g.replayable else "  (контент изменился — не пересчитать)"
+        end = g.ending or "—"
+        print(f"  {g.id}  {g.started_at}  ходов {g.turns:3}  "
+              f"конец {end:<20} seed {g.seed}{mark}")
+
+
+def replay(game_id: str) -> None:
+    """Пересчитать партию и показать, чем она кончилась.
+
+    Ни одного вызова модели: в журнале лежат разобранные действия,
+    а движок детерминирован. Поэтому это бесплатно и повторяемо.
+    """
+    try:
+        engine = Journal().replay(game_id)
+    except (KeyError, ContentChanged) as exc:
+        sys.exit(f"  {exc}")
+
+    s = engine.state
+    where = ("outside" if s.player.location == "outside"
+             else s.locations[s.player.location].name)
+    print(f"  {where} · loop {s.loop_count} · Wisdom {s.player.abilities['wis']}")
+    print("  in hands: " + (", ".join(s.items[i].name for i in s.held())
+                            or "nothing"))
+    for m in s.mirrors.values():
+        print(f"    {m.name:36} {m.state.value}")
+    ending = engine.story.reached_ending(s)
+    print(f"\n  ending: {ending.id if ending else 'не дошла'}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--mute", action="store_true",
                     help="без модели: проверить механику, не тратя квоту")
+    ap.add_argument("--no-journal", action="store_true",
+                    help="не записывать партию")
+    ap.add_argument("--games", action="store_true",
+                    help="показать записанные партии")
+    ap.add_argument("--replay", metavar="ID",
+                    help="пересчитать партию из журнала")
     args = ap.parse_args()
+
+    if args.games:
+        list_games()
+        return
+    if args.replay:
+        replay(args.replay)
+        return
 
     if args.mute:
         llm = FakeLLM()
@@ -81,7 +133,8 @@ def main() -> None:
         backstory = ""
     print()
 
-    sess = Session(llm, seed=args.seed, backstory=backstory)
+    journal = None if args.no_journal else Journal()
+    sess = Session(llm, seed=args.seed, backstory=backstory, journal=journal)
     print("═" * W)
     print(wrap(sess.opening))
     print("═" * W)
@@ -140,6 +193,11 @@ def main() -> None:
 
     print("\n" + sheet(sess))
     print(f"\n  turns played: {len(sess.turns)}")
+    if sess.game_id:
+        # Печатаем в конце, потому что до конца он не нужен, а после —
+        # это единственный способ вернуться к этой партии.
+        print(f"  recorded as {sess.game_id} · "
+              f"python play.py --replay {sess.game_id}")
 
 
 if __name__ == "__main__":
