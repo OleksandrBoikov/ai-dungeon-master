@@ -8,12 +8,13 @@
 
 from __future__ import annotations
 
+import logging
 import random
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from game import context, debt
-from game.engine import Engine, TurnResult
+from game.engine import Engine, TurnResult, run_actions
 from game.llm import LLM
 from game.narrate import narrate, narrate_stream
 from game.propose import ProposedAction, propose
@@ -67,8 +68,17 @@ class Turn:
 
 class Session:
     def __init__(self, llm: LLM, seed: int | None = None,
-                 backstory: str = ""):
+                 backstory: str = "", journal=None):
         self.llm = llm
+        self.journal = journal
+        # Зерно назначает журнал, если партия его не задала: без зерна
+        # запись невоспроизводима, а молча писать бесполезный журнал хуже,
+        # чем не писать никакого.
+        if journal is not None:
+            self.game_id, seed = journal.start(seed, backstory)
+        else:
+            self.game_id = None
+        self.seed = seed
         self.engine = Engine(rng=random.Random(seed))
         self.turns: list[Turn] = []
         self.debt = (debt.generate(llm, backstory) if backstory
@@ -92,23 +102,14 @@ class Session:
     # -- ход ------------------------------------------------------------------
 
     def _run(self, player_text: str) -> tuple[list[ProposedAction], list[TurnResult]]:
-        """Выполнить цепочку действий подряд.
+        """Разобрать фразу и выполнить получившуюся цепочку.
 
-        Останавливаемся на первом же провале или откате: дальше по цепочке
-        игрок планировал из мира, которого больше нет. «Иду в гостиную
-        и срезаю люстру» после отката означает, что ты в спальне, а люстра
-        цела — доделывать такой план бессмысленно и запутывает.
+        Само правило «докуда выполнять» живёт в engine.run_actions: его
+        делит с нами воспроизведение из журнала, и две копии разъехались бы.
         """
         eng = self.engine
         actions = propose(self.llm, eng.state, eng.story, player_text)
-
-        results: list[TurnResult] = []
-        for action in actions:
-            kind, kw = action.to_call()
-            result = eng.take(kind, **kw)
-            results.append(result)
-            if not result.outcome.ok or result.rewound or result.ending:
-                break
+        results = run_actions(eng, actions)
         return actions[:len(results)], results
 
     def turn(self, player_text: str) -> Turn:
@@ -118,6 +119,7 @@ class Session:
                         player_text, results, self.history)
         turn = Turn(player_text, actions, results, prose, self._timing())
         self.turns.append(turn)
+        self._write(turn)
         return turn
 
     def turn_streamed(self, player_text: str) -> Iterator[str | Turn]:
@@ -140,9 +142,23 @@ class Session:
         turn = Turn(player_text, actions, results, "".join(chunks).strip(),
                     self._timing())
         self.turns.append(turn)
+        self._write(turn)
         yield turn
 
     # -- служебное ------------------------------------------------------------
+
+    def _write(self, turn: Turn) -> None:
+        """Дописать ход в журнал. Партию ронять нельзя ни при каких бедах
+        с диском: журнал — удобство, а не часть игры."""
+        if self.journal is None:
+            return
+        try:
+            self.journal.record(self.game_id, len(self.turns),
+                                turn.player_text, turn.actions, turn.prose)
+            if turn.ending:
+                self.journal.finish(self.game_id, turn.ending.id)
+        except Exception as exc:
+            logging.getLogger("aidm").warning("журнал не пишется: %s", exc)
 
     def _reset_timing(self) -> None:
         timing = getattr(self.llm, "timing", None)

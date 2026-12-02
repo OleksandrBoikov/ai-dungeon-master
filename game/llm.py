@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     # четырнадцати глаголов, с ним справится и самая быстрая; narrate пишет
     # прозу, и вот тут экономить нельзя.
     dm_model_propose: str = "gpt-6-luna"
-    dm_model_narrate: str = "gpt-6.1-terra"
+    dm_model_narrate: str = "gpt-6-luna"
 
     # Уровень размышления. Для нас "none" — и это не экономия на спичках:
     # токены размышления биллятся как выход, по самой дорогой ставке,
